@@ -1,0 +1,56 @@
+stages:
+  - generate
+  - users
+
+# Run on pushes or MRs into develop/release/main
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "push"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME =~ /^(develop|release|main)$/
+
+# Job to generate dynamic child pipelines
+generate-child-pipeline:
+  stage: generate
+  image: alpine:latest
+  script:
+    - apk add --no-cache git bash
+    # Find user subdirectories that changed
+    - |
+      CHANGED_USERS=$(git diff --name-only $CI_COMMIT_BEFORE_SHA $CI_COMMIT_SHA \
+        | grep '^user-inputs/' \
+        | cut -d/ -f2 \
+        | sort -u)
+
+      echo "Changed users: $CHANGED_USERS"
+
+      # Build dynamic YAML
+      mkdir -p generated
+      echo "stages: [users]" > generated/child-pipeline.yml
+
+      for USER in $CHANGED_USERS; do
+        cat >> generated/child-pipeline.yml <<EOF
+${USER}_job:
+  stage: users
+  script:
+    - echo "Running job for user: ${USER}"
+EOF
+      done
+
+  artifacts:
+    paths:
+      - generated/child-pipeline.yml
+
+  rules:
+    - changes:
+        - user-inputs/**/*
+
+# Trigger the generated child pipeline
+run-child-pipeline:
+  stage: users
+  trigger:
+    include:
+      - artifact: generated/child-pipeline.yml
+        job: generate-child-pipeline
+    strategy: depend
+  needs:
+    - generate-child-pipeline
